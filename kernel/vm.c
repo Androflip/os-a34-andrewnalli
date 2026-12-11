@@ -7,6 +7,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "vmstat.h"
 
 /*
  * the kernel's page table.
@@ -113,6 +114,84 @@ walk(pagetable_t pagetable, uint64 va, int alloc)
     }
   }
   return &pagetable[PX(0, va)];
+}
+
+void
+vmprint_walk(pagetable_t pagetable, int level, uint64 va_prefix)
+{
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+
+    if (!(pte & PTE_V))
+      continue;
+
+    uint64 va = va_prefix | ((uint64)i << PXSHIFT(level));
+
+    if (va >= MAXVA - 2 * PGSIZE)
+      continue;
+
+    uint64 pa = PTE2PA(pte);
+
+    for (int j = 0; j < 3 - level; j++)
+      printk("| ");
+
+    printk("%d va=0x%lx pte=0x%lx pa=0x%lx",
+           i, va, pte, pa);
+
+    if (pte & (PTE_R | PTE_W | PTE_X)) {
+      printk(" %c%c%c%c",
+             (pte & PTE_R) ? 'R' : '-',
+             (pte & PTE_W) ? 'W' : '-',
+             (pte & PTE_X) ? 'X' : '-',
+             (pte & PTE_U) ? 'U' : '-');
+    }
+
+    printk("\n");
+
+    if (!(pte & (PTE_R | PTE_W | PTE_X)) && level > 0)
+      vmprint_walk((pagetable_t)pa, level - 1, va);
+  }
+}
+
+void
+vmprint(pagetable_t pt)
+{
+  printk("root 0x%lx\n", (uint64)pt);
+  vmprint_walk(pt, 2, 0);
+}
+
+static uint64
+count_ptpages(pagetable_t pagetable)
+{
+  uint64 count = 1;
+
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+
+    if ((pte & PTE_V) && !(pte & (PTE_R | PTE_W | PTE_X)))
+      count += count_ptpages((pagetable_t)PTE2PA(pte));
+  }
+
+  return count;
+}
+
+void
+vmstat(pagetable_t pagetable, uint64 sz, struct vmstat *stats)
+{
+  stats->sz = sz;
+  stats->resident = 0;
+  stats->lazy = 0;
+  stats->ptpages = count_ptpages(pagetable);
+  stats->freepages = count_free_pages();
+
+  for (uint64 va = 0; va < PGROUNDUP(sz); va += PGSIZE) {
+    pte_t *pte = walk(pagetable, va, 0);
+
+    if (pte && (*pte & PTE_V))
+      stats->resident++;
+    else
+      stats->lazy++;
+  }
 }
 
 // Look up a virtual address, return the physical address,
